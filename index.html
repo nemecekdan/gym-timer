@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gym Timer – MAG</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font:16px/1.3 system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:flex;flex-direction:column;
+       transition:background .3s}
+  body.run{background:#0f3d1f}
+  body.warn{background:#5a4200}
+  body.over{background:#6e0f15}
+  button{font:inherit;cursor:pointer;border:none;border-radius:10px}
+  header{display:flex;flex-wrap:wrap;gap:8px;padding:14px;justify-content:center}
+  .opt{background:#21262d;color:#e6edf3;padding:10px 14px;text-align:left;max-width:260px}
+  .opt:hover{background:#30363d}
+  .opt.sel{background:#1f6feb}
+  .opt small{display:block;font-size:11px;opacity:.75;margin-top:3px}
+  .opt input{width:70px;font:inherit;padding:2px 4px;margin-top:4px;border-radius:6px;border:none}
+  main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2vh;cursor:pointer;
+       user-select:none;padding:16px;text-align:center}
+  #label{font-size:clamp(18px,3vw,32px);opacity:.85}
+  #time{font-size:clamp(120px,35vw,420px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+  #ded{font-size:clamp(28px,6vw,72px);font-weight:800;background:#cf222e;color:#fff;padding:.15em .6em;border-radius:14px;
+       visibility:hidden}
+  #ded.show{visibility:visible}
+  #hint{font-size:14px;opacity:.6}
+  footer{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;padding:12px;font-size:13px;opacity:.85}
+  .test{background:#21262d;color:#e6edf3;padding:5px 10px;font-size:13px}
+  .test:hover{background:#30363d}
+</style>
+</head>
+<body>
+<header id="presets"></header>
+<main id="main">
+  <div id="label"></div>
+  <div id="time">0</div>
+  <div id="ded"></div>
+  <div id="hint"></div>
+</main>
+<footer id="tests"><span>Test sounds:</span></footer>
+<script>
+(() => {
+  // Time limits & deductions per FIG MAG Code of Points 2025–2028
+  // Floor: Art. 10.2.1.2b + 10.3 (D-Jury: >70 s: ≤2 s -0.1, >2–5 s -0.3, >5 s -0.5)
+  // Start / fall: Art. 2.3, 2.4.1 (>30 s -0.3, >60 s terminated)
+  // Warm-up: Art. 2.4.1 (exceeding warm-up time -0.3)
+  const floorDed = over => over <= 0 ? null : over <= 2 ? "-0.10" : over <= 5 ? "-0.30" : "-0.50";
+  const PRESETS = [
+    { id: "floor",  label: "Floor 70 s",             limit: 70, warn: 60, hard: null,
+      note: "signal at 60 s & 70 s; over: ≤2 s −0.1, 2–5 s −0.3, >5 s −0.5",
+      ded: s => floorDed(s - 70) },
+    { id: "warmup", label: "Touch warm-up 50 s",     limit: 50, warn: null, hard: null,
+      note: "exceeding warm-up time −0.3",
+      ded: s => s > 50 ? "-0.30" : null },
+    { id: "start",  label: "Start after green 30 s", limit: 30, warn: null, hard: 60,
+      note: ">30 s −0.3, >60 s exercise terminated",
+      ded: s => s > 60 ? "TERMINATED" : s > 30 ? "-0.30" : null },
+    { id: "fall",   label: "After fall 30 s",        limit: 30, warn: null, hard: 60,
+      note: ">30 s −0.3, >60 s exercise terminated at fall",
+      ded: s => s > 60 ? "TERMINATED" : s > 30 ? "-0.30" : null },
+    { id: "custom", label: "Custom…",                limit: 60, warn: null, hard: null,
+      note: "custom limit, no deduction", ded: () => null }
+  ];
+
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+  };
+  let preset = PRESETS.find(p => p.id === ls.get("gt.preset")) || PRESETS[0];
+  let customSecs = parseInt(ls.get("gt.custom"), 10) || 60;
+  let running = false, startTs = 0, raf = 0, fired = {}, lastSec = -1, stoppedAt = null;
+  let audio = null;
+
+  // ---------- sound ----------
+  function ctx() {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+    return audio;
+  }
+  function beep(freq, dur, times = 1, gap = 0.15, vol = 0.5, type = "square") {
+    const a = ctx();
+    let t = a.currentTime + 0.02;
+    for (let i = 0; i < times; i++) {
+      const o = a.createOscillator(), g = a.createGain();
+      o.type = type;
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.005);
+      g.gain.setValueAtTime(vol, t + Math.max(0.006, dur - 0.02));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(a.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+      t += dur + gap;
+    }
+  }
+  const sigWarn = () => beep(880, 0.25, 2);                         // warning: 2 short beeps
+  const sigEnd  = () => beep(1200, 1.0, 1);                         // limit reached: long tone
+  const sigHard = () => beep(600, 0.4, 3);                          // hard limit: 3 low beeps
+  const sigDed  = () => beep(700, 0.15, 1, 0.15, 0.06, "sine");     // deduction grows (quiet)
+
+  // ---------- UI ----------
+  const $ = s => document.querySelector(s);
+  const presetsEl = $("#presets"), mainEl = $("#main"), timeEl = $("#time"),
+        labelEl = $("#label"), dedEl = $("#ded"), hintEl = $("#hint");
+
+  const limitOf = p => p.id === "custom" ? customSecs : p.limit;
+  const labelText = () => preset.id === "custom" ? `Custom ${customSecs} s` : preset.label;
+  const fmt = s => {
+    s = Math.max(0, s);
+    const m = Math.floor(s / 60), r = s % 60;
+    return m ? `${m}:${String(r).padStart(2, "0")}` : String(r);
+  };
+
+  function buildPresets() {
+    presetsEl.innerHTML = "";
+    for (const p of PRESETS) {
+      const b = document.createElement("button");
+      b.className = "opt" + (p.id === preset.id ? " sel" : "");
+      b.innerHTML = `${p.label}<small>${p.note}</small>`;
+      b.onclick = () => selectPreset(p.id);
+      if (p.id === "custom" && preset.id === "custom") {
+        const inp = document.createElement("input");
+        inp.type = "number"; inp.min = 1; inp.max = 3600; inp.value = customSecs;
+        inp.onclick = e => e.stopPropagation();
+        inp.onkeydown = e => e.stopPropagation();
+        inp.onchange = () => {
+          customSecs = Math.max(1, Math.min(3600, parseInt(inp.value, 10) || 60));
+          ls.set("gt.custom", customSecs); reset();
+        };
+        b.appendChild(inp); b.append(" s");
+      }
+      presetsEl.appendChild(b);
+    }
+  }
+  function selectPreset(id) {
+    preset = PRESETS.find(p => p.id === id) || PRESETS[0];
+    ls.set("gt.preset", preset.id);
+    reset(); buildPresets();
+  }
+
+  function setState(cls) { document.body.className = cls; }
+
+  function idle() {
+    setState("");
+    timeEl.textContent = "0";
+    labelEl.textContent = labelText();
+    dedEl.className = ""; dedEl.textContent = "";
+    hintEl.textContent = "Click or press Space to start";
+  }
+  function showDed(s) {
+    const d = preset.ded(s);
+    if (d) {
+      dedEl.textContent = d === "TERMINATED" ? "Exercise terminated" : `Deduction ${d}`;
+      dedEl.className = "show";
+    } else { dedEl.className = ""; dedEl.textContent = ""; }
+    return d;
+  }
+
+  function start() {
+    ctx(); // unlock audio on user gesture
+    running = true; startTs = performance.now(); fired = {}; lastSec = -1; stoppedAt = null;
+    hintEl.textContent = "Click or Space to stop";
+    tick();
+  }
+  // Stop keeps final time & deduction visible; next click resets.
+  function stop() {
+    running = false; cancelAnimationFrame(raf);
+    stoppedAt = Math.floor((performance.now() - startTs) / 1000);
+    timeEl.textContent = fmt(stoppedAt);
+    labelEl.textContent = labelText() + " – stopped";
+    hintEl.textContent = "Click or Space to reset";
+  }
+  function reset() {
+    running = false; cancelAnimationFrame(raf); stoppedAt = null; idle();
+  }
+
+  function tick() {
+    if (!running) return;
+    const el = (performance.now() - startTs) / 1000;
+    const limit = limitOf(preset);
+    const s = Math.floor(el);
+
+    if (s !== lastSec) {
+      lastSec = s;
+      const special =
+        (preset.warn && s === preset.warn) || s === limit || (preset.hard && s === preset.hard);
+      if (s === preset.warn && !fired.warn) { fired.warn = 1; sigWarn(); }
+      else if (s === limit && !fired.end) { fired.end = 1; sigEnd(); }
+      else if (preset.hard && s === preset.hard && !fired.hard) { fired.hard = 1; sigHard(); }
+
+      const d = showDed(s);
+      if (d && d !== fired.ded) { if (fired.ded !== undefined && !special) sigDed(); fired.ded = d; }
+      else if (!d) fired.ded = undefined;
+
+      timeEl.textContent = fmt(s);
+      labelEl.textContent = s > limit ? `${labelText()} · +${s - limit} s over` : labelText();
+      setState(s > limit ? "over" : ((preset.warn && s >= preset.warn) || limit - s <= 5) ? "warn" : "run");
+
+      if (preset.hard && s >= preset.hard + 5) { stop(); return; }
+      if (s >= 3600) { stop(); return; }
+    }
+    raf = requestAnimationFrame(tick);
+  }
+
+  function toggle() {
+    if (running) stop();
+    else if (stoppedAt !== null) reset();
+    else start();
+  }
+
+  mainEl.onclick = toggle;
+  window.addEventListener("keydown", e => {
+    if (e.code === "Space" || (e.altKey && e.shiftKey && (e.key === "T" || e.key === "t"))) {
+      e.preventDefault(); toggle();
+    }
+  });
+
+  const tests = $("#tests");
+  for (const [name, fn] of [["Warn", sigWarn], ["Limit", sigEnd], ["Hard", sigHard], ["Deduction", sigDed]]) {
+    const b = document.createElement("button");
+    b.className = "test"; b.textContent = "▶ " + name;
+    b.onclick = fn;
+    tests.appendChild(b);
+  }
+
+  buildPresets(); idle();
+})();
+</script>
+</body>
+</html>
