@@ -60,11 +60,15 @@
   // Floor: Art. 10.2.1.2b + 10.3 (D-Jury: >70 s: ≤2 s -0.1, >2–5 s -0.3, >5 s -0.5)
   // Start / fall: Art. 2.3, 2.4.1 (>30 s -0.3, >60 s terminated)
   // Warm-up: Art. 2.4.1 (exceeding warm-up time -0.3)
+  // Beam (WAG CoP 2025–2028): max 90 s, gong 10 s before & at 90 s, overtime -0.1 from 91 s
   const floorDed = over => over <= 0 ? null : over <= 2 ? "-0.10" : over <= 5 ? "-0.30" : "-0.50";
   const PRESETS = [
     { id: "floor",  label: "Floor 70 s",             limit: 70, warn: 60, hard: null,
       note: "signal at 60 s & 70 s; over: ≤2 s −0.1, 2–5 s −0.3, >5 s −0.5",
       ded: s => floorDed(s - 70) },
+    { id: "beam",   label: "Beam 90 s (WAG)",        limit: 90, warn: 80, hard: null,
+      note: "gong at 80 s & 90 s; from 91 s −0.1",
+      ded: s => s > 90 ? "-0.10" : null },
     { id: "warmup", label: "Touch warm-up 50 s",     limit: 50, warn: null, hard: null,
       note: "exceeding warm-up time −0.3",
       ded: s => s > 50 ? "-0.30" : null },
